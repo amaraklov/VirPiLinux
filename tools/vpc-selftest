@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""vpc-selftest: decide whether these tools may write to a device whose firmware
+they haven't seen before, by testing it, then restoring it.
+
+    vpc-selftest                        # status of every connected device (read-only)
+    vpc-selftest --list                 # known firmware (shipped + tested on this machine)
+    vpc-selftest --pid 44c4             # dry run: checks + the test plan
+    vpc-selftest --pid 44c4 --yes       # run the test write, then restore
+    vpc-selftest --pid 44c4 --yes --force   # re-test a firmware that is already verified
+    vpc-selftest --pid 44c4 --restore-last --yes   # undo an interrupted test (newest selftest backup)
+
+How it decides:
+ 1. Structure checks (vpc-dump shows them): every setting in layout v1 holds a value
+    it can hold, the stored USB identity and the USB descriptor agree with the config,
+    page CRCs are valid. A firmware that moved its settings fails these, and the test
+    stops here (status 'incompatible', read-only).
+ 2. Test write: a backup is saved, then one save with three changes whose effects the
+    device reports over USB on its own, with no buttons to press:
+      - the first POV that is OFF set to 4B4W: the joystick gains a hat and the USB
+        button count drops by 4 (tests 0x33F/0x22F, 0x33E and the button map)
+      - the highest-numbered axis record cleared: the joystick has one axis fewer
+        (tests the axis records at 0x11B)
+      - if an axis rests at one end of its travel (throttle at idle, brake lever):
+        it is inverted and must read at the other end (tests the invert bit)
+ 3. Restore: the original config and calibration/LED pages are written back and
+    checked byte for byte, and the USB descriptor must be back as it was.
+Pass -> a 'tested' record in ~/.config/vpc-linux/compat.json, and vpc-write,
+vpc-profile and vpc-calibrate accept the device. Fail -> a 'failed' record, read-only.
+The test leaves calibration, LED colours and every other setting untouched; for a few
+seconds the joystick has a different button/axis layout, so close games first.
+A 'tested' firmware has been checked for its layout and save sequence on this
+device; 'verified' (shipped) additionally means an official save was reproduced byte
+for byte. vpc-dump --report prints a record you can contribute.
+"""
+import argparse, os, sys, time
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import vpclib as V
+import vpcsettings as S
+
+def read_all(path):
+    with V.Dev(path) as d:
+        return d.read_image(V.WRITE_END), [d.read_cal_page(p)[1] for p in range(3)]
+
+def descriptor(pid, serial, want=None, timeout=6.0):
+    """USB descriptor summary after a reconnect; waits until it equals `want` or timeout."""
+    end = time.time() + timeout; desc = None
+    while time.time() < end:
+        dev = V.wait_for(pid, serial, timeout=2)
+        desc = V.joystick_descriptor(dev[0]) if dev else None
+        if desc and (want is None or desc == want): break
+        time.sleep(0.3)
+    return desc
+
+def axes_now(pid, serial, timeout=6.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        ax = V.event_axes(pid, serial)
+        if ax: return ax
+        time.sleep(0.3)
+    return None
+
+def list_records():
+    for label, path in (('shipped', V.COMPAT_FILE), ('this machine', V.local_compat_file())):
+        recs = V._records(path)
+        print(f'{label} ({path}):' + ('' if recs else ' none'))
+        for r in recs:
+            print(f"  {r['firmware']:10} pid {r.get('pid') or 'any':4}  {r.get('layout', '?'):3}  {r['status']:9} "
+                  f"{r.get('evidence', '')}")
+
+def overview(wanted_write):
+    """No --pid: show every connected device's status and what to run. Never writes."""
+    devs = list(V.config_interfaces())
+    if not devs:
+        sys.exit('No VIRPIL device found.')
+    print('Connected devices:')
+    todo = []
+    for path, pid, name, serial in devs:
+        img, pages = read_all(path)
+        st = V.assess(name, pid, img, pages, V.joystick_descriptor(path))
+        n_ok = sum(1 for c in st['checks'] if c[1]); n = len(st['checks'])
+        print(f"  {pid:04x}  {name.removeprefix('VIRPIL Controls ')}\n"
+              f"        {st['status']}: {st['evidence']} (checks {n_ok}/{n})")
+        if st['status'] in ('candidate', 'failed'): todo.append(pid)
+    if todo:
+        print('\nTo test: ' + '  or  '.join(f'vpc-selftest --pid {p:04x} --yes' for p in todo))
+    else:
+        print('\nNothing needs testing: every device is already writable (or fails the checks).'
+              '\nTo re-test one anyway: vpc-selftest --pid <pid> --yes --force')
+    if wanted_write:
+        print('\nNothing written: the test writes to a device, so choose one with --pid.')
+    return 0
+
+def restore_last(path, pid, serial, yes):
+    import glob
+    bks = sorted(glob.glob(os.path.join(S.BACKUP_DIR, f'*-{pid:04x}-before-selftest.bin')))
+    if not bks: sys.exit(f'No selftest backup for {pid:04x} in {S.BACKUP_DIR}')
+    bk = bks[-1]
+    old, cal = open(bk, 'rb').read(), open(bk.replace('.bin', '-cal.bin'), 'rb').read()
+    if len(old) != V.MEM_SIZE or len(cal) != 3 * 128:
+        sys.exit(f'Refusing: {bk} has the wrong size')
+    old_pages = [cal[i * 128:(i + 1) * 128] for i in range(3)]
+    cur, cur_pages = read_all(path)
+    if old[0x30F:0x313] != cur[0x30F:0x313] or old_pages[0] != cur_pages[0]:
+        sys.exit('Refusing: that backup is from another device (USB ID or hardware ID differs)')
+    if not all(V.cal_page_crc_ok(p) for p in old_pages):
+        sys.exit('Refusing: the backup pages fail their CRC')
+    print(f'Restoring {os.path.basename(bk)}')
+    new = bytearray(cur); new[:V.WRITE_END] = old[:V.WRITE_END]
+    return S.write_changes(path, pid, serial, cur, cur_pages, new, new_pages=old_pages, yes=yes,
+                           tag='selftest-restore')
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0], epilog=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--version', action='version', version=f'%(prog)s {V.VERSION}')
+    ap.add_argument('--pid', type=lambda s: int(s, 16), help='USB product ID in hex, as vpc-dump --list shows (e.g. 44c4)')
+    ap.add_argument('--list', action='store_true', help='show the compatibility records')
+    ap.add_argument('--yes', action='store_true', help='run the test write (then restore)')
+    ap.add_argument('--force', action='store_true', help='test even if the firmware is already verified/tested')
+    ap.add_argument('--restore-last', action='store_true',
+                    help="write back this device's newest before-selftest backup (if a test was interrupted)")
+    a = ap.parse_args()
+    if a.list:
+        list_records(); return 0
+    if a.pid is None:
+        return overview(a.yes)
+
+    dev = V.find(a.pid)
+    if not dev: sys.exit(f'No VIRPIL device with PID {a.pid:04x}')
+    path, pid, name, serial = dev
+    print(f'Device: {name}  ({path}, serial {serial or "?"})')
+    if a.restore_last:
+        return restore_last(path, pid, serial, a.yes)
+    img, pages = read_all(path)
+    desc0 = V.joystick_descriptor(path)
+    st = V.assess(name, pid, img, pages, desc0)
+    bad = [(c, d) for c, ok, d in st['checks'] if ok is False]
+    print(f"Firmware {st['firmware']}: {st['status']} ({st['evidence']})")
+    print(f"Structure checks: {sum(1 for c in st['checks'] if c[1])}/{len(st['checks'])} pass"
+          + ''.join(f'\n  FAIL {c}: {d}' for c, d in bad))
+    if bad:
+        print('\nRefusing to test: the config does not look like layout v1, so a test write could land on '
+              'other settings. The device stays read-only; see README "New firmware".'); return 1
+    if not desc0:
+        sys.exit('Refusing: cannot find the joystick interface to observe the test')
+    if st['status'] in V.WRITABLE and not a.force:
+        print('\nAlready writable; nothing to test. (--force to test anyway.)'); return 0
+
+    # --- the test image -------------------------------------------------------------
+    test = bytearray(img); expect = []
+    povs = [(img[V.POV_ADDR] >> 2 * i) & 3 for i in range(4)]
+    if 0 in povs:
+        n = povs.index(0)
+        test[V.POV_ADDR] |= 1 << 2 * n
+        expect.append(f'POV{n + 1} OFF -> 4B4W')
+    used = [i for i in range(V.AXIS_COUNT) if img[V.AXIS_REC_BASE + V.AXIS_REC_LEN * i]]
+    rec = lambda i: V.AXIS_REC_BASE + V.AXIS_REC_LEN * i
+    cleared = max(used, key=lambda i: img[rec(i)]) if used else None
+    if cleared is not None:
+        test[rec(cleared):rec(cleared) + V.AXIS_REC_LEN] = bytes(V.AXIS_REC_LEN)
+        expect.append(f'axis record P{cleared + 1} ({V.AXIS_NAMES[img[rec(cleared)] - 1]}) cleared')
+    inv = None
+    ev0 = V.event_axes(pid, serial)
+    if ev0 and set(ev0) == {img[rec(i)] - 1 for i in used}:      # evdev codes = HID axis numbers
+        for i in used:
+            if i == cleared: continue
+            v, lo, hi = ev0[img[rec(i)] - 1]
+            if hi > lo and abs(v - (lo + hi) / 2) > 0.4 * (hi - lo):
+                inv = (i, img[rec(i)] - 1, v, lo, hi); break
+    if inv:
+        test[rec(inv[0]) + 4] ^= 0x80
+        expect.append(f'axis P{inv[0] + 1} ({V.AXIS_NAMES[inv[1]]}) inverted: reads {inv[2]} now, '
+                      f'expect about {inv[3] + inv[4] - inv[2]}')
+    elif used:
+        expect.append('invert test skipped: no axis rests at an end of its travel '
+                      '(put the throttle at idle to include it)')
+    V.fix_derived(test)
+    want = dict(buttons=test[V.BTN_TOTAL],
+                axes=sum(1 for i in range(V.AXIS_COUNT) if test[rec(i)]),
+                hats=sum(1 for i in range(4) if (test[V.POV_ADDR] >> 2 * i) & 3))
+    if want == desc0:
+        sys.exit('Refusing: no test change would show in the USB descriptor (all four POVs on, no axes)')
+    print('\nTest plan:\n  ' + '\n  '.join(expect))
+    print(f'  USB joystick now {desc0}, expected during the test {want}')
+    if not a.yes:
+        print('\nDry run: nothing written. Close games using this device, then add --yes.'); return 0
+
+    # --- run ------------------------------------------------------------------------
+    results, ok = [], True
+    rc = S.write_changes(path, pid, serial, img, pages, test, yes=True, tag='selftest')
+    if rc == 2:
+        sys.exit('Device did not come back after the test write, so it still has the test settings. '
+                 'Replug it, then run vpc-selftest --pid {0:04x} --restore-last --yes.'.format(pid))
+    ok &= rc == 0
+    results.append('test write stored and read back' if rc == 0 else f'test write read-back FAILED (rc {rc})')
+    desc1 = descriptor(pid, serial, want)
+    good = desc1 == want; ok &= good
+    results.append(f"USB descriptor {'as expected' if good else 'WRONG'}: {desc0} -> {desc1}")
+    if inv:
+        ax = axes_now(pid, serial)
+        v = ax.get(inv[1], (None,))[0] if ax else None
+        target = inv[3] + inv[4] - inv[2]
+        good = v is not None and abs(v - target) <= 0.15 * (inv[4] - inv[3]); ok &= good
+        results.append(f"invert P{inv[0] + 1}: {inv[2]} -> {v} (expected about {target}) {'ok' if good else 'WRONG'}")
+
+    # --- restore (always) ---------------------------------------------------------------
+    print('\nRestoring the original settings:')
+    back = V.wait_for(pid, serial, timeout=10)
+    if not back: sys.exit('Device not found for the restore. Replug it, then restore the selftest backup.')
+    cur, cur_pages = read_all(back[0])
+    new = bytearray(cur); new[:V.WRITE_END] = img[:V.WRITE_END]
+    rc = S.write_changes(back[0], pid, serial, cur, cur_pages, new, new_pages=pages, yes=True, tag='selftest-restore')
+    after_dev = V.wait_for(pid, serial, timeout=10)
+    after, after_pages = read_all(after_dev[0]) if after_dev else (None, None)
+    restored = (rc == 0 and after is not None
+                and all(after[i] == img[i] for i in range(V.MEM_READ_END) if i not in V.DEVICE_MANAGED)
+                and after_pages[1:] == pages[1:])
+    desc2 = descriptor(pid, serial, desc0)
+    restored &= desc2 == desc0
+    results.append(f"restore: config, calibration and LED pages {'identical to before' if restored else 'DIFFER'}"
+                   f", checksum {after[0]:02x} {after[1]:02x} (was {img[0]:02x} {img[1]:02x})" if after else
+                   'restore: device not readable')
+    ok &= restored
+
+    print('\nResults:\n  ' + '\n  '.join(results))
+    stored = bytes(img[0x313:0x331]).split(b'\0', 1)[0].decode('ascii', 'replace')
+    recd = {'firmware': st['firmware'], 'pid': f'{pid:04x}', 'product': stored, 'layout': 'v1',
+            'status': 'tested' if ok else 'failed', 'date': time.strftime('%Y-%m-%d'),
+            'evidence': f"vpc-selftest {time.strftime('%Y-%m-%d')}: {len(st['checks'])} structure checks; "
+                        + '; '.join(results)}
+    if st['status'] == 'verified':
+        print('\n' + ('PASS' if ok else 'FAIL') + ' (firmware already verified; no record written)')
+    else:
+        print(f"\n{'PASS' if ok else 'FAIL'}: recorded as '{recd['status']}' in {V.record_local(recd)}")
+    if not restored:
+        print('THE DEVICE WAS NOT RESTORED EXACTLY. The original config is in the first "Backup saved" file '
+              'above; restore it with vpc-write --restore FILE --yes (and vpc-calibrate --restore-cal for pages).',
+              file=sys.stderr)
+        return 3
+    return 0 if ok else 1
+
+if __name__ == '__main__':
+    sys.exit(main())

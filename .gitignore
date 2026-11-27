@@ -1,0 +1,8 @@
+# Command-line tools only. Device data stays local:
+#   analysis/ holds captures, backups (serials, hardware IDs), saved profiles and
+#   VIRPIL's own firmware/installers, which are not ours to redistribute.
+analysis/*
+!analysis/protocol.md
+__pycache__/
+*.pyc
+tools/hidlog/*.so

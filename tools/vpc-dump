@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""vpc-dump: read-only dump of a VIRPIL VPC device's configuration over hidraw.
+
+Only read requests are sent (config memory reads, calibration page reads,
+status polls); nothing is ever written. Field layout: analysis/protocol.md.
+
+Usage:
+    vpc-dump                 # first VIRPIL config interface found
+    vpc-dump --list          # list VIRPIL config interfaces
+    vpc-dump --pid 44c4      # pick a device by USB product ID
+    vpc-dump --save img.bin  # also save the 1 KB config image
+    vpc-dump --hex           # also hexdump the whole image
+    vpc-dump --report        # compatibility report (JSON) to share; no serial or hardware ID
+"""
+import argparse, json, os, sys, time
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import vpclib as V
+from vpclib import u16
+
+PID = None
+
+def cstr(b):
+    return bytes(b).split(b'\0', 1)[0].decode('ascii', 'replace')
+
+def table(rows, cols):
+    w = [max(len(c), *(len(str(r.get(c, ''))) for r in rows)) for c in cols]
+    out = ['  ' + '  '.join(c.ljust(w[i]) for i, c in enumerate(cols))]
+    for r in rows:
+        out.append('  ' + '  '.join(str(r.get(c, '')).ljust(w[i]) for i, c in enumerate(cols)))
+    return '\n'.join(out)
+
+def decode(img, cal, status):
+    out = []; p = out.append
+    p('== Identity ==')
+    p(f'  USB VID:PID        {u16(img, 0x30F):04x}:{u16(img, 0x311):04x}')
+    p(f'  Product name       {cstr(img[0x313:0x331])!r}')
+    p(f'  ID string @0x331   {cstr(img[0x332:0x33E])!r} (prefix byte {img[0x331]:02x})')
+    p(f'  Hardware ID        {cal[0][:16].hex(" ")}  (cal page 0; the official tool names profile folders after it)')
+    p(f'  Checksum @0x000    {img[0]:02x} {img[1]:02x}   (computed by the device)')
+    p(f'  Device-managed     @0x30C {img[0x30C]:02x} {img[0x30D]:02x}')
+    p('')
+    p('== Axes (records @0x11B, 19 bytes each) ==')
+    axes = V.decode_axes(img, cal[1])
+    for i, ax in enumerate(axes):
+        ax['Control'] = V.CONTROL_LABELS.get(PID, [''] * 8)[i]
+    p(table(axes, ['Num', 'Name', 'Control', 'Source', 'Port', 'Sub.Port', 'Calibration', 'Inversion',
+                   'Smooth', 'Offset', 'Curve type', 'DZ BEG', 'DZ LOW', 'DZ HGH', 'DZ END', 'DZ DYN']))
+    p('')
+    p('== Calibration (page 1) and logical range ==')
+    p(table(axes, ['Num', 'Name', 'Control', 'Cal.BEG', 'Cal.LOW', 'Cal.HGH', 'Cal.END', 'Log.LOW', 'Log.HGH', 'Log.END']))
+    unk = [(a['Num'], a['unknown_bytes']) for a in axes if a['unknown_bytes']]
+    if unk:
+        p('  undecoded non-zero record bytes: ' + '; '.join(
+            f'{n} ' + ' '.join(f'+{k}={v:02x}' for k, v in u.items()) for n, u in unk))
+    p('')
+    p('== Curves (0x200, 11 points per set) ==')
+    for i, row in enumerate(V.decode_curves(img), 1):
+        p(f'  set #{i}: ' + ' '.join(f'{x:3d}' for x in row))
+    p('  (which axis uses a set: "Curve type" above. Point positions not confirmed yet.)')
+    p('')
+    p('== Buttons (logical -> physical, mode, shift; unused rows omitted) ==')
+    rows = [b for b in V.decode_buttons(img) if b['physical'] or b['mode'] or b['shift']]
+    for b in rows:
+        p(f"  Button {b['logical']:3d}  phys {b['physical']:3d}  {V.button_mode_str(b['mode']):26s} "
+          f"{V.shift_str(b['shift']):6s} {V.BUTTON_LABELS.get(PID, {}).get(b['logical'], '')}")
+    p('')
+    enc, tgl, hats, tm = V.decode_extras(img)
+    p('== Encoders, toggles, hats, timers (button numbers are physical) ==')
+    for e in enc:
+        if e['mode'] or e['a'] or e['b']:
+            p(f"  encoder {e['n']}: {V.ENC_MODES[e['mode']] if e['mode'] < 3 else e['mode']}  A={e['a']} B={e['b']}")
+    for t in tgl:
+        if t['a'] or t['b']: p(f"  toggle pair {t['n']}: A={t['a']} B={t['b']}")
+    for h in hats:
+        if h['mode'] or any(h[d] for d in V.ALPS_DIRS):
+            p(f"  hat {h['n']}: {V.ALPS_MODES[h['mode']] if h['mode'] < 3 else h['mode']}  "
+              + ' '.join(f"{d}={h[d]}" for d in V.ALPS_DIRS))
+    s0, pov, total, hw = V.decode_shift_pov(img)
+    p(f"  POV: " + ', '.join(f'POV{i + 1} {m}' for i, m in enumerate(pov)) + f";  buttons reported over USB: {total}")
+    for s in V.decode_indication(img)[:5]:
+        if s['button'] or s['led'] or s['on'] or s['colour']:
+            p(f"  shift S{s['slot']}: button {s['button']} ({s['type']}), LED {V.led_tag_str(s['led'])} colour {V.colour_str(s['colour'])}")
+    if s0['led'] or s0['colour']:
+        p(f"  shift S0 (no shift): LED {V.led_tag_str(s0['led'])} colour {V.colour_str(s0['colour'])}")
+    for h in hw:
+        if h['raw'] != b'\x00\x00\x80':
+            p(f"  hardware board {h['n']}: port {h['port']}, type 0x{h['type']:02x}, {h['bytes']} button bytes")
+    def ms(tab, i): return f'{tab[i]} ms' if i < len(tab) else f'index {i}?'
+    p(f"  timers: button {ms(V.DELAY_MS, tm['button'])}, encoder {ms(V.DELAY_MS, tm['encoder'])}, "
+      f"long press {ms(V.LONG_MS, tm['long'])}")
+    p('')
+    p('== LEDs (colours in calibration page 2; 0bBBGGRR, 2 bits per channel) ==')
+    page = cal[V.LED_PAGE]
+    if not V.cal_page_crc_ok(page): p('  WARNING: LED page CRC is bad')
+    for g, base in V.LED_GROUPS.items():
+        cols = page[base:base + V.LEDS_PER_GROUP]
+        if any(cols):
+            p(f'  {g}: ' + '  '.join(f'{n}={c}' for n, c in enumerate(cols, 1)))
+            for c in sorted(set(cols)): p(f'      {V.colour_str(c)}')
+    if not any(page[:100]): p('  all LED colours 0 (off)')
+    p('  Simple LED indication (slots 9-16; slots 1-5 are SHIFT S1-S5, listed above):')
+    for s in V.decode_indication(img)[5:]:
+        if s['button'] or s['led'] or s['on'] or s['colour']:
+            p(f"    slot {s['slot']:2d}: {s['type']:3s} button {s['button']:3d}  "
+              f"LED {V.led_tag_str(s['led']):10s} colour {V.colour_str(s['colour'])}")
+    p('')
+    p('== Live status ==')
+    p('  raw: ' + '  '.join(f'{V.AXIS_NAMES[i]}={u16(status, 5 + 2 * i)}' for i in range(7)))
+    return '\n'.join(out)
+
+def hexdump(img):
+    return '\n'.join(f'{a:03x}: {img[a:a+16].hex(" ")}  ' +
+                     ''.join(chr(c) if 32 <= c < 127 else '.' for c in img[a:a+16])
+                     for a in range(0, len(img), 16))
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('--version', action='version', version=f'%(prog)s {V.VERSION}')
+    ap.add_argument('--list', action='store_true', help='list connected VIRPIL devices and stop')
+    ap.add_argument('--pid', type=lambda s: int(s, 16), help='USB product ID in hex, as vpc-dump --list shows (e.g. 44c4); default: the first device found')
+    ap.add_argument('--save', metavar='FILE.bin', help='also save the 1 KB config image to a file')
+    ap.add_argument('--hex', action='store_true', help='also hexdump the config memory')
+    ap.add_argument('--report', action='store_true', help='print a compatibility report (JSON) and stop')
+    a = ap.parse_args()
+
+    devs = list(V.config_interfaces())
+    if a.list or not devs:
+        for path, pid, name, _ in devs:
+            print(f'{path}  {V.VID:04x}:{pid:04x}  {name}')
+        if not devs:
+            print('No VIRPIL config interface found.', file=sys.stderr)
+        prob = V.hidraw_problem(need=2)
+        if prob: print(f'Warning: {prob}', file=sys.stderr)
+        if not devs: return 1
+        return 0
+    if a.pid is not None:
+        devs = [d for d in devs if d[1] == a.pid]
+        if not devs: print(f'No device with PID {a.pid:04x}', file=sys.stderr); return 1
+    path, pid, name, serial = devs[0]
+    global PID; PID = pid
+    print(f'Device: {name}  ({path}, {V.VID:04x}:{pid:04x}, serial {serial or "?"})\n',
+          file=sys.stderr if a.report else sys.stdout)
+
+    with V.Dev(path) as d:
+        img = d.read_image()
+        cal = [d.read_cal_page(p)[1] for p in range(3)]
+        status = d.read_status()
+
+    desc = V.joystick_descriptor(path)
+    st = V.assess(name, pid, img, cal, desc)
+    checks, layout = st['checks'], st['layout']
+    if a.report:
+        rec, src = V.find_record(name, pid)
+        print(json.dumps({
+            'format': 'vpc-compat-report/1', 'tools_version': V.VERSION, 'date': time.strftime('%Y-%m-%d'),
+            'firmware': st['firmware'], 'pid': f'{pid:04x}', 'usb_name': name,
+            'product': cstr(img[0x313:0x331]), 'status': st['status'], 'layout': layout,
+            'record': dict(rec, source=src) if rec else None,
+            'usb_descriptor': desc,
+            'checks': [{'check': c, 'ok': ok, 'detail': d} for c, ok, d in checks],
+            'note': 'no serial number or hardware ID included'}, indent=1))
+        return 0
+    print(f"Firmware {st['firmware']}: layout {layout or 'unknown'} ({st['status']}; {st['evidence']})")
+    print(f'Checks: {sum(1 for c in checks if c[1])}/{len(checks)} pass'
+          + ''.join(f'\n  FAIL {c}: {d}' for c, ok, d in checks if ok is False)
+          + ''.join(f'\n  n/a  {c}: {d}' for c, ok, d in checks if ok is None) + '\n')
+    if st['status'] not in V.WRITABLE:
+        print({'candidate': f'Read-only: unrecorded firmware that looks like layout v1. '
+                            f'vpc-selftest --pid {pid:04x} can test it.',
+               'incompatible': 'Read-only: the config does not match layout v1 (failed checks above).',
+               'failed': 'Read-only: vpc-selftest failed on this firmware.'}.get(st['status'], 'Read-only.') + '\n')
+    if layout:
+        print(decode(img, cal, status))
+    else:
+        print('Showing the raw image only.')
+        a.hex = True
+    if a.hex:
+        print('\n== Config memory ==\n' + hexdump(img))
+    if a.save:
+        open(a.save, 'wb').write(img); print(f'\nSaved config image to {a.save}')
+    return 0
+
+if __name__ == '__main__':
+    sys.exit(main())

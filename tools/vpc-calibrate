@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""vpc-calibrate: calibrate VIRPIL VPC axes from Linux.
+
+Works like the official tool: it watches the live raw sensor values (report
+0x03) while you move the axes, takes each axis's extremes (pulled in by a small
+margin) and its resting position as centre, then writes calibration page 1
+through the normal save sequence. The config memory is written back unchanged.
+
+Two timed phases, no keypresses needed:
+  1. MOVE   (--move-seconds, default 25): move every selected axis through its
+            full travel several times, all the way to each stop.
+  2. CENTRE (--centre-seconds, default 4): let go; centred axes spring back.
+            Leave sliders/dials where they are.
+
+Dry run by default: shows old vs new values. Add --yes to write. Before
+writing, the current calibration and config are backed up to analysis/backups/.
+Axes that barely moved keep their old calibration (use --force to override).
+
+Restoring: --restore-cal FILE puts back a calibration backup (the *-cal.bin
+files written to analysis/backups/ before every write). Pages 1 and 2 are
+restored; page 0 (hardware ID) is only used to check the backup is from this
+stick. Same dry run / --yes rule.
+
+Examples:
+    vpc-calibrate --pid 44c4                     # all axes, dry run
+    vpc-calibrate --pid 44c4 --axes X,Y --yes    # recalibrate the stick, write
+    vpc-calibrate --pid 44c4 --restore-cal analysis/backups/<stamp>-cal.bin --yes
+"""
+import argparse, os, sys, time
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import vpclib as V
+
+SLOT = list(V.AXIS_NAMES[:V.CAL_AXES])   # replaced by the device's own slot names in main()
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+BACKUP_DIR = os.path.join(ROOT, 'analysis', 'backups')
+
+def sample(dev, seconds, label, axes, track=None):
+    """Poll raw values for `seconds`; update min/max in `track`; return samples."""
+    samples = []; end = time.time() + seconds; last_print = 0
+    while time.time() < end:
+        raw = V.raw_axes(dev.read_status())
+        samples.append(raw)
+        if track is not None:
+            for i in axes:
+                lo, hi = track[i]; track[i] = (min(lo, raw[i]), max(hi, raw[i]))
+        now = time.time()
+        if now - last_print > 0.1:
+            left = max(0, end - now)
+            line = f'\r{label} {left:4.1f}s  ' + '  '.join(f'{SLOT[i]}={raw[i]:5d}' for i in axes)
+            sys.stdout.write(line + '   '); sys.stdout.flush(); last_print = now
+        time.sleep(0.02)
+    print()
+    return samples
+
+def write_and_verify(a, path, pid, serial, img, cal, new_pages, tag):
+    """Back up, write pages 1-2 through the normal save, verify after reconnect."""
+    os.makedirs(BACKUP_DIR, exist_ok=True)
+    stem = os.path.join(BACKUP_DIR, f'{time.strftime("%Y%m%d-%H%M%S")}-{pid:04x}-before-{tag}')
+    open(stem + '.bin', 'wb').write(img); open(stem + '-cal.bin', 'wb').write(b''.join(cal))
+    print(f'\nBackup saved: {stem}.bin / -cal.bin')
+    print('Writing:')
+    with V.Dev(path) as d:
+        d.save_image(img, [cal[0], new_pages[1], new_pages[2]])
+    print('Waiting for device to come back...')
+    time.sleep(1.0)
+    back = V.wait_for(pid, serial, timeout=15)
+    if not back: sys.exit('Device did not reappear within 15 s; unplug/replug, then run vpc-dump.')
+    with V.Dev(back[0]) as d:
+        after = [d.read_cal_page(p)[1] for p in range(3)]
+        img_after = d.read_image()
+    cfg_ok = all(img_after[k] == img[k] for k in range(V.MEM_READ_END) if k not in V.DEVICE_MANAGED)
+    if after[1] != new_pages[1] or after[2] != new_pages[2]:
+        print('MISMATCH: calibration read back differs from what was written.', file=sys.stderr)
+        print(f'Previous calibration is in {stem}-cal.bin', file=sys.stderr); return 3
+    print(f'Verified after reconnect ({back[0]}): calibration stored, page CRCs '
+          f'{"valid" if all(V.cal_page_crc_ok(p) for p in after) else "INVALID"}; config memory '
+          f'{"unchanged" if cfg_ok else "DIFFERS, check vpc-dump"}.')
+    return 0
+
+def restore_cal(a, path, pid, serial, img, cal, old):
+    data = open(a.restore_cal, 'rb').read()
+    if len(data) != 3 * 128:
+        sys.exit(f'Refusing: {a.restore_cal} is {len(data)} bytes, expected 384 (3 calibration pages)')
+    pages = [data[i * 128:(i + 1) * 128] for i in range(3)]
+    bad = [i for i, p in enumerate(pages) if not V.cal_page_crc_ok(p)]
+    if bad: sys.exit(f'Refusing: backup page(s) {bad} fail their CRC (file damaged or not a calibration backup)')
+    if pages[0][:16] != cal[0][:16]:
+        sys.exit('Refusing: backup hardware ID (page 0) does not match this stick:\n'
+                 f'  backup {pages[0][:16].hex(" ")}\n  stick  {cal[0][:16].hex(" ")}')
+    new = V.cal_groups(pages[1])
+    print(f'\nRestoring calibration from {a.restore_cal}')
+    print('\naxis     current BEG   LOW   END    backup BEG   LOW   END')
+    for i in range(V.CAL_AXES):
+        o, n = old[i], new[i]
+        mark = '' if (o['BEG'], o['LOW'], o['END']) == (n['BEG'], n['LOW'], n['END']) else '   *'
+        print(f'{SLOT[i]:7}  {o["BEG"]:11} {o["LOW"]:5} {o["END"]:5}   {n["BEG"]:10} {n["LOW"]:5} {n["END"]:5}{mark}')
+    if pages[1] == cal[1] and pages[2] == cal[2]:
+        print('\nThe stick already has this calibration; nothing to do.'); return 0
+    if not a.yes:
+        print('\nDry run: nothing written. Add --yes to restore.'); return 0
+    return write_and_verify(a, path, pid, serial, img, cal, pages, 'restore-cal')
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    ap.add_argument('--version', action='version', version=f'%(prog)s {V.VERSION}')
+    ap.add_argument('--pid', type=lambda s: int(s, 16), required=True, help='USB product ID in hex, as vpc-dump --list shows (e.g. 44c4)')
+    ap.add_argument('--axes', default=None,
+                    help='comma list of axis names (as vpc-dump shows them), default all used axes')
+    ap.add_argument('--start-delay', type=int, default=3, help='countdown before MOVE starts (s, default 3)')
+    ap.add_argument('--move-seconds', type=float, default=25, help='length of the MOVE phase (s, default 25)')
+    ap.add_argument('--centre-seconds', type=float, default=4, help='length of the CENTRE phase (s, default 4)')
+    ap.add_argument('--margin', type=float, default=0.2,
+                    help='pull extremes inward by this %% of travel (default 0.2)')
+    ap.add_argument('--min-travel', type=float, default=90,
+                    help='keep old values unless each side of centre (centred axes) or the whole travel '
+                         '(no-centre axes) reaches this %% of the old calibration (default 90)')
+    ap.add_argument('--force', action='store_true', help='apply even to axes that barely moved')
+    ap.add_argument('--restore-cal', metavar='BACKUP-cal.bin',
+                    help='restore a calibration backup instead of measuring')
+    ap.add_argument('--apply', metavar='FILE.json',
+                    help='skip measuring: use BEG/CENTRE/END values saved from earlier runs '
+                         '(same safety checks, same dry run / --yes)')
+    ap.add_argument('--yes', action='store_true', help='actually write')
+    a = ap.parse_args()
+
+    dev = V.find(a.pid)
+    if not dev: sys.exit(f'No VIRPIL device with PID {a.pid:04x}')
+    path, pid, name, serial = dev
+    print(f'Device: {name}  ({path}, serial {serial or "?"})')
+    try:
+        V.require_writable(name, pid)
+    except ValueError as e:
+        sys.exit(f'Refusing: {e}')
+
+    with V.Dev(path) as d:
+        img = d.read_image(V.WRITE_END)
+        cal = [d.read_cal_page(p)[1] for p in range(3)]
+        axrec = V.decode_axes(img)
+        old = V.cal_groups(cal[1])
+    # Calibration group i, raw status value i and axis record i all belong to slot i;
+    # the slot's name is the HID axis it drives (checked on the AeroMax and VMAX throttle).
+    SLOT[:] = [r['Name'] for r in axrec[:V.CAL_AXES]]
+    used = [i for i, n in enumerate(SLOT) if n not in ('---', '?')]
+    names = {SLOT[i].lower(): i for i in used}
+    try:
+        axes = used if a.axes is None else [names[x.strip().lower()] for x in a.axes.split(',') if x.strip()]
+    except KeyError as e:
+        sys.exit(f'unknown axis {e}; axes on this device: {", ".join(SLOT[i] for i in used)}')
+    if a.restore_cal:
+        return restore_cal(a, path, pid, serial, img, cal, old)
+    with V.Dev(path) as d:
+        measured = {}                     # axis -> (BEG, END, CENTRE)
+        if a.apply:
+            import json
+            spec = json.load(open(a.apply))
+            if int(spec.get('device_pid', f'{pid:x}'), 16) != pid:
+                sys.exit('Refusing: values file is for a different device')
+            byname = {k.lower(): v for k, v in spec['axes'].items()}
+            axes = [i for i in axes if SLOT[i].lower() in byname]
+            for i in axes:
+                v = byname[SLOT[i].lower()]
+                measured[i] = (int(v['BEG']), int(v['END']), int(v['CENTRE']))
+            print(f'\nApplying saved values from {a.apply}: {", ".join(SLOT[i] for i in axes)}')
+        else:
+            print(f'\nCalibrating: {", ".join(SLOT[i] for i in axes)}')
+            print('Phase 1, MOVE: push every one of these axes to both stops, several times.')
+            for n in range(a.start_delay, 0, -1):
+                sys.stdout.write(f'\r  starting in {n}...'); sys.stdout.flush(); time.sleep(1)
+            print()
+            track = {i: (0xFFFF, 0) for i in axes}
+            sample(d, a.move_seconds, 'MOVE  ', axes, track)
+            print('Phase 2, CENTRE: let go now. Centred axes spring back; leave sliders/dials as they are.')
+            time.sleep(1.0)
+            rest = sample(d, a.centre_seconds, 'CENTRE', axes)
+            for i in axes:
+                lo, hi = track[i]; m = int((hi - lo) * a.margin / 100)
+                measured[i] = (lo + m, hi - m, sorted(r[i] for r in rest)[len(rest) // 2])
+
+    updates = {}; rows = []
+    for i in axes:
+        beg, end, centre = measured[i]; travel = end - beg
+        old_travel = old[i]['END'] - old[i]['BEG']
+        new = dict(BEG=beg, END=end, LOW=centre, HGH=centre)
+        centred = axrec[i]['Calibration'] == 'With center'
+        need = a.min_travel / 100
+        if centred:
+            lo_side, hi_side = centre - new['BEG'], new['END'] - centre
+            old_lo, old_hi = old[i]['LOW'] - old[i]['BEG'], old[i]['END'] - old[i]['LOW']
+            short = []
+            if old_lo > 0 and lo_side < old_lo * need: short.append(f'low side {100 * lo_side / old_lo:.0f}%')
+            if old_hi > 0 and hi_side < old_hi * need: short.append(f'high side {100 * hi_side / old_hi:.0f}%')
+            if not (new['BEG'] < centre < new['END']): short.append('centre outside range')
+        else:
+            short = [] if old_travel <= 0 or travel >= old_travel * need else [f'travel {100 * travel / old_travel:.0f}%']
+        ok = travel > 0 and (a.force or not short)
+        note = '' if ok else f'  SKIPPED ({", ".join(short) or "not moved"} of old calibration)'
+        if ok: updates[i] = new
+        rows.append((SLOT[i], old[i], new, note, 'centred' if centred else 'no centre'))
+
+    print('\naxis     type        old BEG   LOW   END     new BEG   LOW   END')
+    for n, o, nw, note, typ in rows:
+        print(f'{n:7}  {typ:10}  {o["BEG"]:7} {o["LOW"]:5} {o["END"]:5}   {nw["BEG"]:7} {nw["LOW"]:5} {nw["END"]:5}{note}')
+    if not updates: print('\nNothing to write.'); return 1
+    new_page1 = V.cal_page1_with(cal[1], updates)
+    if not a.yes:
+        print('\nDry run: nothing written. Re-run with --yes to calibrate and write.')
+        return 0
+
+    return write_and_verify(a, path, pid, serial, img, cal, [cal[0], new_page1, cal[2]], 'calibrate')
+
+if __name__ == '__main__':
+    sys.exit(main())

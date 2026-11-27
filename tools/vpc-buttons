@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""vpc-buttons: read-only live view of a VPC device's buttons, via its Linux joystick
+event node. Prints the logical button number (as the device and games number it)
+each time a button goes down or up, and any hat movement, so you can see which
+control is which.
+
+Logical number = position of the key code among the device's key codes, sorted:
+the same order SDL and the official tool's button table use.
+Usage: vpc-buttons --pid 425a [--seconds 30]
+"""
+import argparse, fcntl, glob, os, select, struct, sys, time
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from vpclib import VERSION
+
+VID = 0x3344
+EV_KEY, EV_ABS = 0x01, 0x03
+HATS = {0x10 + i: f'hat{i // 2} {"XY"[i % 2]}' for i in range(8)}   # ABS_HAT0X..ABS_HAT3Y
+EVENT = struct.Struct('llHHi')
+
+def ioc(dirn, nr, size): return (dirn << 30) | (size << 16) | (ord('E') << 8) | nr
+EVIOCGID = ioc(2, 0x02, 8)
+def EVIOCGBIT(ev, n): return ioc(2, 0x20 + ev, n)
+
+def find_event(pid):
+    for path in sorted(glob.glob('/dev/input/event*')):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        except OSError:
+            continue
+        ident = bytearray(8); fcntl.ioctl(fd, EVIOCGID, ident)
+        _bus, vid, prod, _ver = struct.unpack('HHHH', ident)
+        if vid == VID and prod == pid:
+            keys = bytearray(96); fcntl.ioctl(fd, EVIOCGBIT(EV_KEY, len(keys)), keys)
+            codes = [i for i in range(len(keys) * 8) if keys[i // 8] >> (i % 8) & 1]
+            if codes: return path, fd, codes
+        os.close(fd)
+    return None
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('--pid', type=lambda s: int(s, 16), required=True, help='USB product ID in hex, as vpc-dump --list shows (e.g. 44c4)')
+    ap.add_argument('--seconds', type=float, default=30, help='how long to watch (default 30)')
+    ap.add_argument('--version', action='version', version=f'%(prog)s {VERSION}')
+    a = ap.parse_args()
+    found = find_event(a.pid)
+    if not found: sys.exit(f'No joystick event node with buttons for {VID:04x}:{a.pid:04x}')
+    path, fd, codes = found
+    rank = {c: i + 1 for i, c in enumerate(codes)}
+    print(f'{path}: {len(codes)} buttons. Watching for {a.seconds:.0f} s; press controls one at a time.',
+          flush=True)
+    seen = []
+    t0 = time.time(); end = t0 + a.seconds
+    while time.time() < end:
+        r, _, _ = select.select([fd], [], [], 0.2)
+        if not r: continue
+        data = os.read(fd, EVENT.size * 64)
+        for off in range(0, len(data) - EVENT.size + 1, EVENT.size):
+            _s, _us, typ, code, val = EVENT.unpack_from(data, off)
+            if typ == EV_ABS and code in HATS:
+                print(f'{time.time() - t0:6.1f}s  {HATS[code]} = {val:+d}', flush=True)
+                if HATS[code] not in seen: seen.append(HATS[code])
+            if typ == EV_KEY and code in rank and val in (0, 1):
+                n = rank[code]
+                print(f'{time.time() - t0:6.1f}s  button {n:3d} {"down" if val else "up"}', flush=True)
+                if val and n not in seen: seen.append(n)
+    print('\nButtons/hats used, in order: ' + (', '.join(map(str, seen)) or 'none'))
+
+if __name__ == '__main__':
+    sys.exit(main())

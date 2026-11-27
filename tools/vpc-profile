@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""vpc-profile: save and load VIRPIL device settings as JSON profiles.
+
+A profile holds named settings (deadzones, curves, button map, shift layers,
+encoders, toggles, hats, POV, timers, LED colours, LED indication), not raw bytes,
+so it is readable, editable and can be applied to any device whose firmware
+layout is known (see the layout registry in vpclib.py).
+
+    vpc-profile export --pid 44c4 -o stick.json [--with-calibration]
+    vpc-profile diff   stick.json --pid 44c4        # named differences, read-only
+    vpc-profile import stick.json --pid 44c4        # dry run: bytes that would change
+    vpc-profile import stick.json --pid 44c4 --yes  # write (backup + verify, like vpc-write)
+    vpc-profile convert official.XML -o stick.json  # official-tool profile -> vpc-profile JSON
+
+Official profiles: diff and import also accept a profile XML saved by the official
+VPC Configuration Tool (any version). Settings these tools don't support (axis-to-
+button, zoom/trim/detent, USB identity/power) are listed and skipped. Calibration
+from an XML is only accepted for files in the tool's auto-save folder
+PROFILES/<hardware-id>/, whose name identifies the physical device.
+
+Import rules:
+  - The device's firmware must have a verified layout (same rule as vpc-write).
+  - The profile must be for the same product (USB PID), unless --any-device.
+  - Every axis in the profile must be wired the same way on the device (axis number,
+    sensor, port); wiring is never written.
+  - Calibration is only imported with --with-calibration, and only onto the same
+    physical device (hardware ID) it was exported from.
+  - The import sets every slot it covers, so the device ends up matching the profile:
+    buttons not listed in the profile become unused.
+  - The 'info' section (USB button count, hardware boards) is never imported; the
+    button count is recomputed from the button map and POVs.
+"""
+import argparse, json, os, sys
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import vpclib as V
+import vpcsettings as S
+import vpcxml as X
+
+def load_profile(path):
+    if X.is_official_xml(path):
+        try:
+            prof = X.xml_to_profile(path)
+        except (ValueError, KeyError) as e:
+            sys.exit(f'Refusing: cannot use {os.path.basename(path)}: {e}')
+        ign = prof['info']['ignored_fields']
+        print(f'Official profile {os.path.basename(path)} ({prof["device"]["name"]}, PID {prof["device"]["pid"]}): '
+              f'{len(prof["buttons"])} buttons, {len(prof["axes"])} axes'
+              + (f'; calibration tied to hardware ID {prof["device"]["hardware_id"]}' if prof['device']['hardware_id'] else '')
+              + (f'\nNot supported by these tools (left as they are on the device): {", ".join(ign)}' if ign else ''),
+              file=sys.stderr)
+        return prof
+    return json.load(open(path))
+
+def open_device(pid):
+    dev = V.find(pid)
+    if not dev: sys.exit(f'No VIRPIL device with PID {pid:04x}')
+    path, pid, name, serial = dev
+    with V.Dev(path) as d:
+        img = d.read_image(V.WRITE_END)
+        pages = [d.read_cal_page(p)[1] for p in range(3)]
+    return path, pid, name, serial, img, pages
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0], epilog=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--version', action='version', version=f'%(prog)s {V.VERSION}')
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    e = sub.add_parser('export', help='write the device settings to a profile')
+    e.add_argument('--pid', type=lambda s: int(s, 16), required=True, help='USB product ID in hex, as vpc-dump --list shows (e.g. 44c4)')
+    e.add_argument('-o', '--output', help='file to write (default: print to stdout)')
+    e.add_argument('--with-calibration', action='store_true', help='include calibration (device-specific)')
+    d = sub.add_parser('diff', help='show named differences between a profile and the device')
+    d.add_argument('profile', help='vpc-profile JSON or official-tool profile XML'); d.add_argument('--pid', type=lambda s: int(s, 16), required=True, help='USB product ID in hex, as vpc-dump --list shows (e.g. 44c4)')
+    c = sub.add_parser('convert', help='convert an official-tool profile XML to vpc-profile JSON')
+    c.add_argument('profile', help='official-tool profile XML'); c.add_argument('-o', '--output', help='file to write (default: stdout)')
+    i = sub.add_parser('import', help='apply a profile to the device (dry run unless --yes)')
+    i.add_argument('profile', help='vpc-profile JSON or official-tool profile XML'); i.add_argument('--pid', type=lambda s: int(s, 16), required=True, help='USB product ID in hex, as vpc-dump --list shows (e.g. 44c4)')
+    i.add_argument('--with-calibration', action='store_true', help='also write the profile calibration')
+    i.add_argument('--any-device', action='store_true', help='allow a profile from another product')
+    i.add_argument('--yes', action='store_true', help='actually write')
+    a = ap.parse_args()
+
+    if a.cmd == 'convert':
+        if not X.is_official_xml(a.profile): sys.exit('not an official VPC profile XML')
+        text = json.dumps(load_profile(a.profile), indent=1)
+        if a.output:
+            open(a.output, 'w').write(text + '\n'); print(f'Written to {a.output}', file=sys.stderr)
+        else:
+            print(text)
+        return 0
+
+    path, pid, name, serial, img, pages = open_device(a.pid)
+    print(f'Device: {name}  ({path}, serial {serial or "?"})', file=sys.stderr)
+
+    if a.cmd == 'export':
+        try:
+            prof = S.export_profile(img, pages, pid, name, serial, a.with_calibration)
+        except ValueError as e:
+            sys.exit(f'Refusing: {e}')
+        text = json.dumps(prof, indent=1)
+        if a.output:
+            open(a.output, 'w').write(text + '\n')
+            print(f'Profile written to {a.output} ({len(prof["buttons"])} buttons, '
+                  f'{len(prof["axes"])} axes{", with calibration" if a.with_calibration else ""})', file=sys.stderr)
+        else:
+            print(text)
+        return 0
+
+    prof = load_profile(a.profile)
+    if a.cmd == 'diff':
+        try:
+            now = S.export_profile(img, pages, pid, name, serial, 'calibration' in prof)
+        except ValueError as e:
+            sys.exit(f'Refusing: {e}')
+        diffs = S.profile_diff(now, prof)
+        print('\n'.join(['Device -> profile:'] + ['  ' + x for x in diffs]) if diffs
+              else 'The device already matches this profile.')
+        return 0
+
+    # import
+    try:
+        V.require_writable(name, pid)
+    except ValueError as e:
+        sys.exit(f'Refusing: {e}')
+    problems = S.profile_problems(prof, img, pages, pid, name, a.any_device, a.with_calibration)
+    if problems:
+        sys.exit('Refusing to import:\n  ' + '\n  '.join(problems))
+    skipped = [x['axis'] for x in prof.get('axes', []) if x['smooth'] not in V.SMOOTH.values()]
+    if skipped:
+        print(f'Note: smoothing code for {", ".join(skipped)} is not decoded; left as it is on the device.')
+    new = bytearray(img)
+    try:
+        leds = S.apply_settings(new, S.profile_settings(prof))
+    except ValueError as e:
+        sys.exit(f'Refusing: profile contains an invalid setting: {e}')
+    new_pages = list(pages)
+    if a.with_calibration:
+        new_pages[1] = S.page1_from_profile(pages[1], prof['calibration'])
+    return S.write_changes(path, pid, serial, img, pages, new, leds=leds, new_pages=new_pages,
+                           yes=a.yes, tag='profile-import')
+
+if __name__ == '__main__':
+    sys.exit(main())
