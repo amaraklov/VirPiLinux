@@ -451,8 +451,8 @@ Known Wine quirks:
 - Firmware updates aren't supported. Use the official tool if you need one.
 - Not supported yet (left as they are on the device): axis-to-button, zoom, trim and
   throttle detent, and USB sleep settings.
-- `vpc-selftest` has been run live on the Panel #2 (pass, restored byte for byte); the
-  axis tests have only run against simulated devices so far.
+- `vpc-selftest` has passed live on the Panel #2 and the VMAX throttle (axis invert
+  test included), restoring both byte for byte.
 - **Wine holds hidraw numbers:** Linux has 64 hidraw numbers, and Wine's
   `winedevice.exe` (any Wine app that sees game controllers, e.g. a game launcher)
   keeps every node it opened, even after the device restarts. Each save restarts the
@@ -480,9 +480,9 @@ then:
    USB on its own, so no buttons need pressing:
    - the first POV that is OFF is set to 4B4W: the joystick must gain a hat and lose 4
      buttons;
-   - the highest axis record is cleared: the joystick must lose an axis;
    - if an axis rests at one end (throttle at idle, brake lever), it is inverted and must
-     read at the other end.
+     read at the other end. Without such an axis, the axis records are covered by the
+     structure checks only.
 
    Then it writes the original config and calibration/LED pages back, and checks they
    match byte for byte and that the USB descriptor is back as before. A pass records

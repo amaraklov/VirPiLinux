@@ -255,3 +255,18 @@ the normal save, then verifies page 1 and the config memory after reconnect.
 - `vpc-calibrate --restore-cal <backup>-cal.bin`: restores calibration pages 1–2 from a backup. It
   refuses wrong-size files, any page failing its CRC, and a page-0 hardware ID that doesn't match the
   connected stick. Dry run unless `--yes`; backs up first; verifies pages after reconnect.
+
+## Self-test findings (2026-11-27)
+
+- **POV + button count:** turning POV1 on changes the USB descriptor at the next
+  enumeration (panel 42 → 38 buttons + 1 hat; throttle 70 → 66 + 1 hat).
+- **Axis invert bit:** setting the invert bit (axis record +4, bit 7) flips the reported
+  value (throttle P1 at idle: 0 → 60000).
+- **Clearing a whole axis record does not remove the axis.** Throttle P5 (Dial)
+  zeroed: the joystick still declared 7 axes. The descriptor declares one 16-bit slot
+  per record position (P1..P8, usage = that record's HID axis, or constant padding),
+  but its contents don't simply follow byte +0 of the record. What drives axis
+  presence is not known.
+- **Wine leaks hidraw numbers.** Wine's winedevice.exe keeps every hidraw node it
+  opened, even after the device has gone. After many saves all 64 numbers were taken,
+  and the panel came back with its config interface bound only as hiddev.

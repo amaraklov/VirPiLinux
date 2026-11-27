@@ -18,10 +18,9 @@ How it decides:
     device reports over USB on its own, with no buttons to press:
       - the first POV that is OFF set to 4B4W: the joystick gains a hat and the USB
         button count drops by 4 (tests 0x33F/0x22F, 0x33E and the button map)
-      - the highest-numbered axis record cleared: the joystick has one axis fewer
-        (tests the axis records at 0x11B)
       - if an axis rests at one end of its travel (throttle at idle, brake lever):
-        it is inverted and must read at the other end (tests the invert bit)
+        it is inverted and must read at the other end (tests the axis records at
+        0x11B). With no such axis, the axis records rely on the structure checks.
  3. Restore: the original config and calibration/LED pages are written back and
     checked byte for byte, and the USB descriptor must be back as it was.
 Pass -> a 'tested' record in ~/.config/vpc-linux/compat.json, and vpc-write,
@@ -155,15 +154,12 @@ def main():
         expect.append(f'POV{n + 1} OFF -> 4B4W')
     used = [i for i in range(V.AXIS_COUNT) if img[V.AXIS_REC_BASE + V.AXIS_REC_LEN * i]]
     rec = lambda i: V.AXIS_REC_BASE + V.AXIS_REC_LEN * i
-    cleared = max(used, key=lambda i: img[rec(i)]) if used else None
-    if cleared is not None:
-        test[rec(cleared):rec(cleared) + V.AXIS_REC_LEN] = bytes(V.AXIS_REC_LEN)
-        expect.append(f'axis record P{cleared + 1} ({V.AXIS_NAMES[img[rec(cleared)] - 1]}) cleared')
+    # (Clearing an axis record does NOT remove the axis from the USB descriptor: tried on
+    # the VMAX throttle 2026-11-27, still 7 axes. So the axis test is the invert test.)
     inv = None
     ev0 = V.event_axes(pid, serial)
     if ev0 and set(ev0) == {img[rec(i)] - 1 for i in used}:      # evdev codes = HID axis numbers
         for i in used:
-            if i == cleared: continue
             v, lo, hi = ev0[img[rec(i)] - 1]
             if hi > lo and abs(v - (lo + hi) / 2) > 0.4 * (hi - lo):
                 inv = (i, img[rec(i)] - 1, v, lo, hi); break
@@ -172,14 +168,13 @@ def main():
         expect.append(f'axis P{inv[0] + 1} ({V.AXIS_NAMES[inv[1]]}) inverted: reads {inv[2]} now, '
                       f'expect about {inv[3] + inv[4] - inv[2]}')
     elif used:
-        expect.append('invert test skipped: no axis rests at an end of its travel '
-                      '(put the throttle at idle to include it)')
+        expect.append('invert test skipped: no axis rests at an end of its travel, so the axis records '
+                      'are covered by the structure checks only (put a throttle or lever at one end to include it)')
     V.fix_derived(test)
-    want = dict(buttons=test[V.BTN_TOTAL],
-                axes=sum(1 for i in range(V.AXIS_COUNT) if test[rec(i)]),
+    want = dict(buttons=test[V.BTN_TOTAL], axes=desc0['axes'],
                 hats=sum(1 for i in range(4) if (test[V.POV_ADDR] >> 2 * i) & 3))
     if want == desc0:
-        sys.exit('Refusing: no test change would show in the USB descriptor (all four POVs on, no axes)')
+        sys.exit('Refusing: no test change would show in the USB descriptor (all four POVs are on)')
     print('\nTest plan:\n  ' + '\n  '.join(expect))
     print(f'  USB joystick now {desc0}, expected during the test {want}')
     if not a.yes:

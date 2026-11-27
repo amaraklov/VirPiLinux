@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- `vpc-selftest`: removed the "clear an axis record" test. On the VMAX throttle the
+  joystick still declared the axis afterwards, so the test failed on a good firmware.
+  The axis records are now tested by the invert test, which passed live on the
+  throttle (P1 at idle read 0, then 60000 inverted).
+- `vpc-selftest` passed live on the VMAX throttle; both devices tested so far were
+  restored byte for byte.
+- README: example of recalibrating an axis after drift.
+
 Versions follow [semantic versioning](https://semver.org). Each release is a git tag
 `v<version>` (pre-releases: `-beta.N`); the version is also in `tools/vpclib.py`
 (`VERSION`), shown by `vpc-<tool> --version`, and included in `vpc-dump --report`.
