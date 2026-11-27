@@ -303,6 +303,87 @@ throttle, for example, the left lever is `rX`). Safety checks:
   at their middle by hand during the CENTRE phase.
 - `--apply FILE.json` writes previously measured values instead of measuring.
 
+### Example: recalibrating after drift
+
+Hall sensors can drift over time: an axis no longer reaches full output at its stop,
+reaches it before the stop, or doesn't rest at centre. This example recalibrates
+the CDT-AeroMax main stick (`X`, `Y`). The numbers are illustrative.
+
+**1. Check whether it has drifted.** Watch the axes while you push the stick into
+every corner and around the edge a few times:
+
+```
+vpc-watch --pid 44c4 --seconds 20
+```
+```
+slot name    control           min    max travel  % of calibrated
+P1   X       stick X         40890  46420   5530              81%
+P2   Y       stick Y          8402  15066   6664              99%
+```
+
+- **About 100%:** fine.
+- **Well below 100%** (X above): the axis can't reach full output any more.
+- **Well above 100%:** it reaches full output before the stop, so the last part of
+  travel does nothing.
+
+Also compare `min`/`max` with `Cal.BEG`/`Cal.END` in `vpc-dump --pid 44c4`. A
+range that has shifted to one side shows up there even when the travel is still
+about 100%. If the stick doesn't rest at centre in a game, the centre has drifted;
+recalibrating fixes that too.
+
+**2. Measure (dry run).** Calibrate one control at a time, so you only have to
+think about one thing while moving it:
+
+```
+vpc-calibrate --pid 44c4 --axes X,Y
+```
+
+During **MOVE** (25 s), push the stick to every stop several times: full left,
+right, forward and back, and around the edge. During **CENTRE** (4 s), let go and
+don't touch it. Nothing is written; it prints old and new values:
+
+```
+axis     type        old BEG   LOW   END     new BEG   LOW   END
+X        centred       40278 43641 47074     40902 43650 46405  SKIPPED (low side 82% of old calibration)
+Y        centred        8392 11656 15082      8410 11660 15060
+```
+
+`SKIPPED` means the new range is much smaller than the old one, below the 90%
+safety limit. That's either a missed stop during MOVE (run it again and push
+further) or real drift (step 3).
+
+**3. Write it.** Running with `--yes` measures again, then backs up the current
+calibration and writes the new one:
+
+```
+vpc-calibrate --pid 44c4 --axes X,Y --yes
+```
+
+If the axis really has drifted and keeps showing `SKIPPED` even though you're
+hitting the stops, lower the limit for this run: `--min-travel 75`. `--force`
+skips the check entirely. Use it only when you're sure you reached every stop.
+
+**4. Check.** Run `vpc-watch --pid 44c4 --seconds 20` again: each recalibrated axis
+should now read about 100%.
+
+**5. Undo if needed.** Every write saves the previous calibration first
+(`analysis/backups/<time>-44c4-before-calibrate-cal.bin`). To put it back:
+
+```
+vpc-calibrate --pid 44c4 --restore-cal analysis/backups/<time>-44c4-before-calibrate-cal.bin --yes
+```
+
+Other controls work the same way. Name them with `--axes`, using the names
+`vpc-dump` shows:
+
+- **Throttle levers** (VMAX: `--axes rX,rY`) have no centre. During MOVE, take
+  them from idle to full several times; CENTRE doesn't matter.
+- **Sliders and dials calibrated "with centre"** have no spring. During CENTRE,
+  hold them at their middle by hand.
+- **Leave the calibration to the device.** If you ever calibrated the joystick
+  in Linux (`jscal`, or a desktop's game controller settings), reset that
+  calibration so the two don't stack.
+
 ## vpc-selftest
 
 ```
