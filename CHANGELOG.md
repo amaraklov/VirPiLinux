@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.1.0-beta.2 (2026-11-29)
 
 - `vpc-selftest`: removed the "clear an axis record" test. On the VMAX throttle the
   joystick still declared the axis afterwards, so the test failed on a good firmware.

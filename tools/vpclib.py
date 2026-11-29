@@ -5,7 +5,7 @@ device's save sequence (commands, order, timing).
 """
 import fcntl, glob, json, os, re, time
 
-VERSION = '0.1.0-beta.1'      # release tag v<VERSION>; see CHANGELOG.md
+VERSION = '0.1.0-beta.2'      # release tag v<VERSION>; see CHANGELOG.md
 
 VID = 0x3344
 MEM_SIZE = 0x400
