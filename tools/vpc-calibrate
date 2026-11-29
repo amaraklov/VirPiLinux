@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """vpc-calibrate: calibrate VIRPIL VPC axes from Linux.
 
-Works like the official tool: it watches the live raw sensor values (report
+It watches the live raw sensor values (report
 0x03) while you move the axes, takes each axis's extremes (pulled in by a small
 margin) and its resting position as centre, then writes calibration page 1
 through the normal save sequence. The config memory is written back unchanged.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pretty-print a hidlog capture: relative time, direction, report id, bytes
+"""Pretty-print a hidlog recording: relative time, direction, report id, bytes
 with trailing zeros trimmed.  Collapses runs of identical lines.
 Usage: hidview.py LOG [--raw] [--filter HEXPREFIX]"""
 import sys

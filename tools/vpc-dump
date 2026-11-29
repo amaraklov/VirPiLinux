@@ -35,7 +35,7 @@ def decode(img, cal, status):
     p(f'  USB VID:PID        {u16(img, 0x30F):04x}:{u16(img, 0x311):04x}')
     p(f'  Product name       {cstr(img[0x313:0x331])!r}')
     p(f'  ID string @0x331   {cstr(img[0x332:0x33E])!r} (prefix byte {img[0x331]:02x})')
-    p(f'  Hardware ID        {cal[0][:16].hex(" ")}  (cal page 0; the official tool names profile folders after it)')
+    p(f'  Hardware ID        {cal[0][:16].hex(" ")}  (cal page 0; profile folders are named after it)')
     p(f'  Checksum @0x000    {img[0]:02x} {img[1]:02x}   (computed by the device)')
     p(f'  Device-managed     @0x30C {img[0x30C]:02x} {img[0x30D]:02x}')
     p('')

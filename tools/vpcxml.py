@@ -12,7 +12,7 @@ Field mapping, all checked against devices with tools/check_profile*.py:
   alps_mod/cnt/upp/rgt/dwn/lft_N  -> hats
   pov_N, btn/enc/long_timer       -> POV, timers
   cnt_led_rgb_NN, sr_0N_led_MM    -> LED colours (Tag = LED number, Data = colour)
-The XML has no firmware version and no hardware ID. The official tool's auto-saved
+The XML has no firmware version and no hardware ID. Auto-saved
 profiles sit in a folder named after the hardware ID (calibration page 0), which
 is the only way to tie an XML's calibration to a physical device.
 """
@@ -114,13 +114,12 @@ def xml_to_profile(path):
     for n, letter in enumerate('abcd', 1):
         curves.append([int(data(f'crv_eq_{letter}_{m:02d}', 100)) for m in range(1, 12)])
 
-    # buttons: the row position is the logical button. With POVs on, the tool labels the
+    # buttons: the row position is the logical button. With POVs on, the profile labels the
     # first rows 'POV1 U/R/D/L' (those rows feed the POV) and numbers the rest from 1,
     # so the 'Button N' label can't be used.
     rows = [r for r in _table(root, 'BUTTONS_TABLE') if re.fullmatch(r'(Button \d+|POV\d \w+)', r.get('Logic') or '')]
     if 'dev_pid' not in f or not rows:
-        raise ValueError('incomplete profile (no USB ID or no button table); the official tool can leave '
-                         'one like this if a save fails')
+        raise ValueError('incomplete profile (no USB ID or no button table)')
     buttons = {}
     for L, r in enumerate(rows, 1):
         if r.get('Physical') in (None, '---', ''):

@@ -2,20 +2,39 @@
 
 Native Linux command-line tools to read, configure and calibrate VIRPIL VPC
 devices (joysticks, throttles, control panels) without Windows or the official
-VPC Configuration Tool. Everything was worked out by watching the official tool's
-own USB traffic. No firmware is touched; the tools only use the same
-configuration commands the official tool sends.
+VPC Configuration Tool. No firmware is touched; the tools only change the
+device's settings. The device needs to be on a supported firmware first (see
+[New firmware](#new-firmware)).
 
 | Tool | What it does | Writes to the device? |
 |---|---|---|
 | `vpc-dump` | Shows a device's whole configuration: axes, calibration, curves, buttons, shift layers, encoders, hats, POV, timers, LEDs | No |
 | `vpc-write` | Changes settings (axes, curves, buttons, LEDs, shift, encoders, toggles, hats, POV, timers), or restores a saved config | Only with `--yes` |
 | `vpc-profile` | Saves a device's settings as a readable JSON profile, shows differences, and loads profiles back | `import` only, with `--yes` |
-| `vpc-calibrate` | Calibrates axes the same way the official tool does, or restores a saved calibration | Only with `--yes` |
+| `vpc-calibrate` | Calibrates axes, or restores a saved calibration | Only with `--yes` |
 | `vpc-selftest` | Decides whether a firmware these tools haven't seen can be written: checks, a test write, exact restore | Only with `--yes` (then restores) |
 | `vpc-watch` | Live check of the raw axis values: which control moves which axis, and how far | No |
 | `vpc-buttons` | Live check of buttons and hats: which control is which button number | No |
-| `vpc-config` | Starts the official Windows tool under Wine, in the version that matches the device's firmware | (it's the official tool) |
+
+## VIRPIL and this project
+
+This is an independent project. It is not made, endorsed or supported by VIRPIL
+Controls, and VIRPIL is a trademark of its owner.
+
+**What comes from VIRPIL:**
+- The devices and their firmware. Firmware is installed and updated only with
+  VIRPIL's own updater (on Windows, or under Wine). These tools never flash or
+  change firmware.
+- The profile XML format, if you import or compare profiles saved by the
+  official VPC Configuration Tool.
+
+**What this project adds:** reading, changing, calibrating and backing up a
+device's settings from Linux, on firmware versions these tools have a record for or
+that pass `vpc-selftest` (see [Layout registry](#layout-registry)). No VIRPIL software or firmware files are
+included or needed.
+
+**Where to ask:** questions about the hardware, firmware or the official tool go to
+VIRPIL. Questions about these tools go to this project's issue tracker, not to VIRPIL.
 
 ## Tested devices
 
@@ -39,8 +58,7 @@ vpc-profile import "VPC CDT-AEROMAX.XML" --pid 44c4    # dry run, then --yes
 vpc-profile convert "VPC CDT-AEROMAX.XML" -o stick.json
 ```
 
-Tested against every save captured from the official tool: applying the profile it
-auto-saved reproduced its write byte for byte (12 of 12). Notes:
+Notes:
 
 - Settings these tools don't support are listed and left as they are on the device:
   axis-to-button (`ab_*`), zoom, trim and throttle detents (`sf_*`), USB sleep.
@@ -48,8 +66,7 @@ auto-saved reproduced its write byte for byte (12 of 12). Notes:
   tool auto-saves profiles to `…\AppData\Local\VIRPIL\PROFILES\<hardware-id>\`.
   Calibration from an XML is only imported from that folder, onto the matching
   device.
-- An incomplete XML (the official tool can leave one behind when a save fails) is
-  refused.
+- An incomplete XML is refused.
 
 ### Layout registry
 
@@ -65,15 +82,14 @@ Status, from strongest to weakest:
 
 | Status | Meaning | Writes |
 |---|---|---|
-| **verified** | every decoded field matched an official-tool profile, and a captured official save was reproduced byte for byte | yes |
+| **verified** | every decoded field was confirmed against known configurations for that firmware | yes |
 | **tested** | `vpc-selftest` passed on this device: structure checks, a test write whose effects the device reported over USB, and an exact restore | yes |
 | **candidate** | no record, but every structure check agrees with layout v1 | no: run `vpc-selftest` |
 | **incompatible** | no record and a structure check fails: the layout has probably moved | no |
 | **failed** | `vpc-selftest` found a difference | no |
 
 The tools never read or modify the firmware program itself, only the settings
-memory and calibration pages, using the official tool's own commands. Firmware
-files are never needed. See [New firmware](#new-firmware).
+memory and calibration pages. Firmware files are never needed. See [New firmware](#new-firmware).
 
 ## Setup
 
@@ -84,7 +100,7 @@ files are never needed. See [New firmware](#new-firmware).
   `SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3344", TAG+="uaccess"`.
 - Put the tools on your PATH, for example:
   ```
-  for t in vpc-dump vpc-write vpc-profile vpc-calibrate vpc-selftest vpc-watch vpc-buttons vpc-config; do
+  for t in vpc-dump vpc-write vpc-profile vpc-calibrate vpc-selftest vpc-watch vpc-buttons; do
       ln -sf "$PWD/tools/$t" ~/.local/bin/$t
   done
   ```
@@ -100,7 +116,7 @@ Every tool that writes follows the same rules:
 2. **Backup first.** Before any write, the current config (1 KB) and the three
    calibration/LED pages are saved to `analysis/backups/<time>-<pid>-before-*.bin`
    and `…-cal.bin`.
-3. **Verified write.** It uses the official tool's save sequence: enter save mode,
+3. **Verified write.** It uses the device's save sequence: enter save mode,
    write each 32-byte block and read it back, write the calibration/LED pages,
    then commit. A block that doesn't read back correctly aborts the save before
    the commit.
@@ -126,7 +142,6 @@ Tools that write do a dry run unless given `--yes`.
 | `vpc-selftest` | test whether an unrecorded firmware can be written; list records | with `--yes` (restores) |
 | `vpc-watch` | live axis view: travel against the calibration | never |
 | `vpc-buttons` | live button and hat view, numbered as games see them | never |
-| `vpc-config` | start a given official tool version under Wine | (the official tool) |
 
 ### vpc-dump
 
@@ -191,11 +206,6 @@ Tools that write do a dry run unless given `--yes`.
 | both | `--seconds S` | 10 / 30 | how long to watch |
 | `vpc-watch` | `--start-delay S` | 5 | countdown before watching |
 
-### vpc-config
-
-`vpc-config VERSION` starts that version of the official tool from its Wine prefix
-(`20260105`, `20260723`, or `latest`). See [The official tool under Wine](#the-official-tool-under-wine).
-
 ## vpc-dump
 
 ```
@@ -242,7 +252,7 @@ OFF/30%/60%/100% boxes in the official colour picker.
 
 **Things vpc-write handles for you:** when a button mapping or POV changes, it
 also updates the button count the device reports to the PC, and a second copy of
-the POV setting, the same way the official tool does. Without that, a newly
+the POV setting. Without that, a newly
 mapped high button wouldn't reach games.
 
 **Mind your game bindings:** a POV is built from the **first rows of the button
@@ -412,30 +422,32 @@ calibrating. `vpc-buttons` reads the Linux joystick device, so it shows button
 numbers exactly as games see them. On a device with shift layers, the numbers
 depend on which layer is active.
 
-## The official tool under Wine
+## Recording a save and recovering from one
 
-The official tool works under Wine as long as each device is opened with the tool
-version that matches its firmware. The current tool refuses older firmware.
+The write tools already back up the device before every change. When a save is
+made some other way, or you want a full record of what was read and written, the
+HID logging tools record the traffic so you can check the device before and after
+and get the original image back:
 
 ```
-vpc-config 20260105    # CDT-AeroMax stick
-vpc-config 20260723    # VMAX Prime Throttle, Panel #2
-vpc-config latest      # newest tool; only works with devices on its firmware
+gcc -shared -fPIC -O2 -o tools/hidlog/hidlog.so tools/hidlog/hidlog.c -ldl   # build once
+VPC_HIDLOG=save.hidlog LD_PRELOAD=$PWD/tools/hidlog/hidlog.so <program>      # record
+tools/hidview.py save.hidlog                    # read the recording
+tools/extract_eeprom.py save.hidlog before.bin  # rebuild the config image from its reads
+vpc-write --pid <pid> --restore before.bin      # dry run: what would change back
+vpc-write --pid <pid> --restore before.bin --yes
 ```
-Without an argument it prints this usage and starts nothing.
 
-Each version is installed in its own Wine prefix (`~/.wine-virpil-<version>`,
-with the registry key `HKLM\System\CurrentControlSet\Services\winebus` set to
-`DisableHidraw=0` and `Enable SDL=0` so it talks to the hidraw devices directly).
+The shim passes every call through unchanged and only logs the feature reports
+sent to and read from `/dev/hidraw*`.
 
-Known Wine quirks:
-- After a save the device restarts, and the tool keeps talking to the old,
-  vanished device node: it "loses" the device. Close and reopen the tool.
-- The 20260723 tool once raised an error (`line:0`) halfway through a save,
-  before sending the commit. The device keeps working but holds an unfinished
-  save. **Don't unplug it.** Check it with `vpc-dump`, then either finish the
-  save or put the old settings back with
-  `vpc-write --pid <pid> --restore <backup>.bin --yes`.
+`extract_eeprom.py` keeps the last read of each block. To get the image from before
+a save, use a recording that stops before the save, or one that only read the device.
+
+If a save stops partway (the device keeps working but the save was never finished),
+**don't unplug the device**. Check it with `vpc-dump --pid <pid>`, then put the
+original settings back with `vpc-write --restore`, from a backup or from an image
+rebuilt from the recording.
 
 ## Known limitations
 
@@ -446,9 +458,10 @@ Known Wine quirks:
 - The hardware board setup (which add-on boards are on which port) is shown
   but deliberately not writable: a wrong value could stop a device reading its
   own buttons.
-- The ALPS hat layout was matched against the throttle's profile and not
-  captured from a save; the `8W` hat mode code is inferred.
-- Firmware updates aren't supported. Use the official tool if you need one.
+- The ALPS hat layout was matched against the throttle's profile only; the `8W`
+  hat mode code is inferred.
+- Firmware updates aren't supported. Flash firmware with VIRPIL's own updater
+  (on Windows, or under Wine).
 - Not supported yet (left as they are on the device): axis-to-button, zoom, trim and
   throttle detent, and USB sleep settings.
 - `vpc-selftest` has passed live on the Panel #2 and the VMAX throttle (axis invert
@@ -464,16 +477,15 @@ Known Wine quirks:
 
 ## New firmware
 
-When VIRPIL releases a firmware, update the device with the official updater as usual,
-then:
+When VIRPIL releases a firmware, update the device with VIRPIL's updater as usual
+(on Windows, or under Wine), then:
 
 1. `vpc-dump --pid <pid>` shows the status. Usually it is **candidate**: there's no
    record yet, but every structure check agrees with layout v1. The checks cover the
    stored USB identity, page CRCs, the USB descriptor (buttons, axes, hats), and every
    setting holding a value it can hold (axis records, curves, buttons, LED indication,
    encoders, toggles, hats, timers, POV copy, button count, LED colours, calibration).
-   On 46 known-good images (all official-tool captures, before and after each save,
-   and all backups) every check passes. On 330 simulated layout shifts (settings moved
+   On 46 known-good configuration images every check passes. On 330 simulated layout shifts (settings moved
    by 1 to 32 bytes, three devices) at least one check fails every time.
 2. `vpc-selftest --pid <pid>` shows the test plan; `--yes` runs it (close games
    first). It saves a backup and makes one save with changes the device reports over
@@ -498,11 +510,8 @@ fail (**incompatible**) or the self-test fails, meaning the layout really moved.
 1. Save a profile from the official tool and check it read-only:
    `tools/check_profile.py PROFILE.XML --pid <pid>` (axes) and
    `tools/check_profile_more.py PROFILE.XML --pid <pid>` (buttons, LEDs, indication).
-2. Capture one save with the logging shim: `tools/capture-hid.sh <version> <label>`
-   runs the official tool with `tools/hidlog/hidlog.so` preloaded and logs every HID
-   feature report to `analysis/capture/`. `tools/hidview.py LOG` pretty-prints a log.
-3. If the layout moved, it needs a new layout entry and decoder offsets in
-   `tools/vpclib.py`. If both match v1 after all, add a `verified` record to
+2. If the layout moved, it needs a new layout entry and decoder offsets in
+   `tools/vpclib.py`. If it matches v1 after all, add a `verified` record to
    `tools/compat.json`.
 
 ## Releases
@@ -525,14 +534,11 @@ tools/vpcsettings.py       named settings, the shared write path, profile export
 tools/vpcxml.py            official-tool profile XML -> vpc-profile conversion
 tools/vpc-*                the command-line tools above
 tools/check_profile*.py    compare a device with an official-tool profile XML (read-only)
-tools/capture-hid.sh       run the official tool with HID logging
-tools/hidlog/              LD_PRELOAD shim that logs HID feature reports
-                           (build: gcc -shared -fPIC -O2 -o tools/hidlog/hidlog.so tools/hidlog/hidlog.c -ldl)
-tools/hidview.py           pretty-print a capture
-tools/extract_eeprom.py    rebuild a config image from a capture
 tools/profile_fields.py    flatten / diff profile XMLs
+tools/hidlog/              LD_PRELOAD shim that logs HID feature reports (build command above)
+tools/hidview.py           pretty-print a recording
+tools/extract_eeprom.py    rebuild a config image from a recording
 analysis/protocol.md       protocol and memory-map notes
 analysis/profiles/         profiles saved by the official tool, and *-current.json vpc-profile exports
-analysis/capture/          HID captures
 analysis/backups/          automatic backups made before every write
 ```

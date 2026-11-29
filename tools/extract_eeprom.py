@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Rebuild the config-memory image from 'cmd 0x01' read responses in a hidlog
-capture (last read of each block wins).  Usage: extract_eeprom.py LOG OUT.bin"""
+recording (last read of each block wins).  Usage: extract_eeprom.py LOG OUT.bin"""
 import sys
 img=bytearray(b'\xff'*1024); seen=set()
 for l in open(sys.argv[1]):

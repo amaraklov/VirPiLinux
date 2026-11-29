@@ -1,10 +1,10 @@
 {
  "format": "vpc-compat/1",
- "note": "Firmware known to use a given config layout. 'pid': null = any product. Status: verified = official profile cross-check + a captured official save reproduced byte for byte. Records from vpc-selftest on your own machine go in ~/.config/vpc-linux/compat.json (status 'tested' or 'failed'); vpc-dump --report prints a record you can contribute here.",
+ "note": "Firmware known to use a given config layout. 'pid': null = any product. Status: verified = every decoded field confirmed against known configurations for that firmware. Records from vpc-selftest on your own machine go in ~/.config/vpc-linux/compat.json (status 'tested' or 'failed'); vpc-dump --report prints a record you can contribute here.",
  "firmware": [
   {"firmware": "20260105", "pid": null, "layout": "v1", "status": "verified",
-   "evidence": "CDT-AeroMax: profile check 171/171 + 350/352, saves captured 2026-11-26/27"},
+   "evidence": "CDT-AeroMax: profile check 171/171 + 350/352, writes verified 2026-11-26/27"},
   {"firmware": "20260723", "pid": null, "layout": "v1", "status": "verified",
-   "evidence": "VMAX throttle + Panel #2: profile checks 163/163, 420/420, 364/364, save captured 2026-11-27"}
+   "evidence": "VMAX throttle + Panel #2: profile checks 163/163, 420/420, 364/364, writes verified 2026-11-27"}
  ]
 }

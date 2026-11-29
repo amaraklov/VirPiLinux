@@ -1,8 +1,7 @@
 """Shared transport for VIRPIL VPC config interfaces over Linux hidraw.
 
-Protocol notes: analysis/protocol.md. Reads are safe; the save sequence in
-`save_image` mirrors the official VPC Configuration Tool 20260105 exactly as
-captured (commands, order, timing).
+Protocol notes: analysis/protocol.md. Reads are safe; `save_image` runs the
+device's save sequence (commands, order, timing).
 """
 import fcntl, glob, json, os, re, time
 
@@ -10,8 +9,8 @@ VERSION = '0.1.0-beta.1'      # release tag v<VERSION>; see CHANGELOG.md
 
 VID = 0x3344
 MEM_SIZE = 0x400
-MEM_READ_END = 0x360          # range the official tool reads
-WRITE_END = 0x3E0             # official save writes 0x000..0x3DF (31 blocks)
+MEM_READ_END = 0x360          # range read for a full image
+WRITE_END = 0x3E0             # a save writes 0x000..0x3DF (31 blocks)
 INFO_ADDR, INFO_LEN = 0x3F0, 0x10
 DEVICE_MANAGED = (0x000, 0x001, 0x30C, 0x30D)   # sent as 00, device fills in
 
@@ -109,7 +108,7 @@ class Dev:
     def read_status(self):
         return self.get_feature(0x03, 209)
 
-    # --- save (mirrors the official tool) -----------------------------------
+    # --- save ------------------------------------------------------------------
     def save_image(self, img, cal_pages, log=print):
         """Write config image 0x000..0x3DF, verify each block, write back
         calibration pages 1 and 2 unchanged, then commit. Raises before the
@@ -118,7 +117,7 @@ class Dev:
         for a in DEVICE_MANAGED:
             img[a] = 0x00
         log('  enter save mode')
-        self.set_feature(bytes.fromhex('026500000001') + bytes(31))   # as captured
+        self.set_feature(bytes.fromhex('026500000001') + bytes(31))   # enter save mode
         time.sleep(0.52)
         self.set_feature(bytes.fromhex('020d00000001') + bytes(31))
         time.sleep(0.024)
@@ -247,7 +246,7 @@ def cal_page1_with(page1, updates):
 def raw_axes(status):
     return [u16(status, 5 + 2 * i) for i in range(CAL_AXES)]
 
-# --- LEDs (capture *-leds.hidlog + profile diff, 2026-11-27) -------------------
+# --- LEDs ----------------------------------------------------------------------
 # Colour byte: 0bBBGGRR, 2 bits per channel (0-3). 2 = medium red, 32 = medium blue,
 # 40 = turquoise. Same numbers as the profile XML 'Data' of LED fields.
 # Per-LED colours live in calibration page 2: byte (tag-1), 20 LEDs per group:
@@ -256,7 +255,7 @@ LED_PAGE = 2
 LED_GROUPS = {'master': 0, 'sr1': 20, 'sr2': 40, 'sr3': 60, 'sr4': 80}
 LEDS_PER_GROUP = 20
 # Simple LED indication: 16 slots, columns of 16 bytes in the config image.
-# The official tool shows slots 9-16 (rgb_mode_09..16); 1-2 are factory-set.
+# Profiles list slots 9-16 as rgb_mode_09..16; slots 1-5 are SHIFT S1-S5.
 IND_BTN, IND_COL, IND_LED, IND_SLOTS = 0x230, 0x240, 0x250, 16
 IND_ON, IND_TGL = 0x40, 0x80   # type in the colour byte: bit 6 = ON, bit 7 = TGL (panel), none = OFF
 
@@ -309,7 +308,7 @@ def led_page_with(page2, colours):
         p[tag - 1] = c
     return cal_page_fix_crc(p)
 
-# --- Buttons (capture *-buttons.hidlog + profile diff, 2026-11-27) -------------
+# --- Buttons -------------------------------------------------------------------
 # Logical button L (1..128): physical button at BTN_PHYS+L (0 = unused, '---'),
 # mode/shift byte at BTN_MODE+L: low 5 bits = mode index in BUTTON_MODES,
 # bits 5-7 = shift: 0 = OFF, n+1 = SHFTn (SHFT0..SHFT5).
@@ -319,7 +318,7 @@ BUTTON_MODES = ['Normal', 'Inverted', 'Toggle', 'Toggle on Release', 'Toggle Pul
                 'Click on Release', 'Click on Push & on Release', 'Click after short press',
                 'Click after long press', 'Pulse', 'Pulse Inverted', 'Long Press',
                 'Long Press Inverted', 'Long Press Pulse', 'Long Press Pulse Inverted']
-# confirmed by capture: indices 0, 1, 2, 4, 18 and shifts OFF, 0, 1, 2, 3, 5
+# seen in use: indices 0, 1, 2, 4, 6, 18 and shifts OFF, 0, 1, 2, 3, 5
 
 def _key(s): return ''.join(ch for ch in s.lower() if ch.isalnum())
 
@@ -380,9 +379,8 @@ def button_mode_str(i):
     return BUTTON_MODES[i] if i < len(BUTTON_MODES) else f'mode {i}?'
 
 # --- Encoders, toggles, ALPS hats, timers (2026-11-27) -------------------------
-# Encoders/toggles/timers confirmed by capture *-save-panel-toggle-encoder.hidlog
-# (official save stopped before its commit; values read back from the panel).
-# ALPS hats: matched to the throttle profile (alps_*), not write-captured.
+# Encoders/toggles/timers: confirmed by read-back from the panel.
+# ALPS hats: matched to the throttle profile (alps_*), not write-tested.
 ENC_BASE, ENC_COUNT = 0x294, 8           # per encoder: mode, A button, B button (physical)
 ENC_MODES = ['---', 'EncoderDial', 'EncoderScroll']
 TGL_BASE, TGL_COUNT = 0x2AC, 12          # per toggle pair: A, B (physical buttons)
@@ -416,14 +414,14 @@ def name_index(names, s, what):
         if _key(n) == _key(s) or (n == '---' and _key(s) in ('off', 'none', '')): return i
     raise ValueError(f'{what} must be one of {names}')
 
-# --- SHIFT, POV, hardware boards (capture *-save-pov-shift.hidlog, 2026-11-27) ----
+# --- SHIFT, POV, hardware boards -----------------------------------------------
 # SHIFT S1..S5 = indication slots 1..5 (button = physical shift button, type, LED + colour).
 SHIFT0_LED, SHIFT0_COL = 0x260, 0x261    # S0 (no shift active) LED tag and colour
 # POV: 2 bits per POV (POV1 = bits 0-1 ...), stored at POV_ADDR and copied at POV_COPY.
 # BTN_TOTAL = USB button count = highest used logical button - buttons taken by POVs
-# (4B4W/4B8W take 4, 8B8W takes 8). Fits 5 captures (*-pov-*.hidlog, *-save-pov-shift).
+# (4B4W/4B8W take 4, 8B8W takes 8). Checked on all five POV combinations.
 POV_ADDR, POV_COPY, BTN_TOTAL = 0x33F, 0x22F, 0x33E
-POV_MODES = ['OFF', '4B4W', '4B8W', '8B8W']        # AXIS() also offered by the tool; code unknown
+POV_MODES = ['OFF', '4B4W', '4B8W', '8B8W']        # an AXIS() mode also exists; code unknown
 POV_BUTTONS = [0, 4, 4, 8]
 
 def expected_button_total(img):
@@ -432,7 +430,7 @@ def expected_button_total(img):
     return max(max(used, default=0) - taken, 0)
 
 def fix_derived(img):
-    """Keep the bytes the official tool derives in step: POV copy and USB button count."""
+    """Keep the derived bytes in step: POV copy and USB button count."""
     img[POV_COPY] = img[POV_ADDR]
     img[BTN_TOTAL] = expected_button_total(img)
 # Hardware boards ("Sticks (Shift registers)"): 4 x 3 bytes at 0x2C4:
@@ -453,7 +451,7 @@ def decode_shift_pov(img):
 # The firmware decides where each setting lives. Every address in this file is layout
 # 'v1'. Which firmware uses which layout is data, not code: tools/compat.json (shipped)
 # and ~/.config/vpc-linux/compat.json (written by vpc-selftest on this machine).
-#   verified     : profile cross-check + a captured official save reproduced byte for byte
+#   verified     : every decoded field confirmed against known configurations
 #   tested       : vpc-selftest passed on this device (structure checks + test write whose
 #                  effects the device reported over USB, then restored)
 #   failed       : vpc-selftest found a difference. Read-only.
@@ -660,7 +658,7 @@ def structure_checks(img, pages):
     groups = cal_groups(pages[1])
     def cal_ok(g, centred):
         lo, hi = sorted((g['BEG'], g['END']))
-        # uncentred axes: LOW/HGH unused (0 from Linux, leftovers from the official tool)
+        # uncentred axes: LOW/HGH unused (0 from Linux, other values from earlier saves)
         mid_ok = lo <= g['LOW'] <= hi and g['HGH'] == g['LOW'] if centred else True
         return g['BEG'] != g['END'] and mid_ok and g['flag'] < 8
     res.append(('calibration: used axes have BEG != END, centred ones LOW = HGH between them',

@@ -5,7 +5,7 @@ each time a button goes down or up, and any hat movement, so you can see which
 control is which.
 
 Logical number = position of the key code among the device's key codes, sorted:
-the same order SDL and the official tool's button table use.
+the same order SDL and the profile XML's button table use.
 Usage: vpc-buttons --pid 425a [--seconds 30]
 """
 import argparse, fcntl, glob, os, select, struct, sys, time

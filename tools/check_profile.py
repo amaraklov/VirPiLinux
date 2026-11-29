@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check our decoding against a VPC profile XML saved by the official tool.
+"""Compare a device's axis settings with a VPC profile XML.
 
 Reads the live device (read-only), decodes axis records with vpclib, and
 compares every decoded field with the same column of the profile's AXES_TABLE.

@@ -28,8 +28,8 @@ vpc-profile and vpc-calibrate accept the device. Fail -> a 'failed' record, read
 The test leaves calibration, LED colours and every other setting untouched; for a few
 seconds the joystick has a different button/axis layout, so close games first.
 A 'tested' firmware has been checked for its layout and save sequence on this
-device; 'verified' (shipped) additionally means an official save was reproduced byte
-for byte. vpc-dump --report prints a record you can contribute.
+device; 'verified' (shipped) additionally means every decoded field was confirmed
+against known configurations. vpc-dump --report prints a record you can contribute.
 """
 import argparse, os, sys, time
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))

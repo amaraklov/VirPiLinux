@@ -3,7 +3,7 @@
 // real ioctl() unchanged; this only records the buffers.
 //
 // Build:  gcc -O2 -shared -fPIC -o hidlog.so hidlog.c -ldl
-// Use:    VPC_HIDLOG=/path/log.txt LD_PRELOAD=/path/hidlog.so wine ...
+// Use:    VPC_HIDLOG=/path/log.txt LD_PRELOAD=/path/hidlog.so <program> ...
 //
 // Log line:  <unix time> <pid> <S|G> <hidraw path> <len> <hex bytes>
 //   S = set feature (host -> device), G = get feature (device -> host, logged

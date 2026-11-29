@@ -6,7 +6,7 @@ Pass --yes to write. Before any write it saves a backup of the current config
 image to analysis/backups/, and refuses to continue unless the device reads
 back the expected values.
 
-Settings (see analysis/protocol.md for how each was confirmed).
+Settings (see analysis/protocol.md for the format of each).
 AXIS is X, Y, Z, rX, rY, rZ, Slider or Dial (case-insensitive):
     AXIS.invert=0|1        inversion
     AXIS.smooth=x2|x4|x6   smoothing (codes seen so far)
@@ -21,7 +21,7 @@ AXIS is X, Y, Z, rX, rY, rZ, Slider or Dial (case-insensitive):
 Buttons. N is the logical (Windows/Linux) button 1-128:
     bN.phys=0-128          physical button that drives it (0 = unused)
     bN.mode=MODE           Normal, Inverted, Toggle, "Toggle on Release", "Toggle Pulse",
-                           Pulse, "Long Press", ... (as in the tool; or index 0-18)
+                           Pulse, "Long Press", ... (as in profile XMLs; or index 0-18)
     bN.shift=off|0-5       shift layer: OFF or SHFT0..SHFT5
 Encoders, toggles, hats, timers (button numbers here are PHYSICAL buttons):
     encN.mode=off|EncoderDial|EncoderScroll   encN.a=0-128  encN.b=0-128   (N = 1-8)
@@ -35,7 +35,7 @@ SHIFT (the shift layers that buttons use with bN.shift):
     povN=OFF|4B4W|4B8W|8B8W   POV hat N (1-4), built from the first rows of the button map
                               (POV1 = logical 1-4, or 1-8 for 8B8W); later buttons renumber
 Changing buttons or POVs also updates the USB button count (0x33E) and the POV
-copy (0x22F) the same way the official tool does.
+copy (0x22F) to match.
 LEDs. GROUP is master (on-board), sr1..sr4 (add-boards; the AeroMax grip is sr1).
 COLOUR is a name (off red green blue yellow cyan turquoise magenta white orange
 purple), a palette number 0-63 (as in the profile XML), or R,G,B levels 0-3:
@@ -85,7 +85,7 @@ def main():
         cur = d.read_image(V.WRITE_END)              # also reads 0x360..0x3DF
         cal = [d.read_cal_page(p)[1] for p in range(3)]
     if any(b != 0xFF for b in cur[0x340:0x3E0]):
-        print('Refusing: 0x340-0x3DF is not blank as in every capture so far', file=sys.stderr)
+        print('Refusing: 0x340-0x3DF is not blank, as expected for layout v1', file=sys.stderr)
         return 1
 
     new = bytearray(cur)
